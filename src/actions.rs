@@ -109,6 +109,9 @@ fn launch(path: PathBuf) -> io::Result<()> {
         Err(e) => Err(io::Error::other(e.to_string())),
     }
 }
+pub unsafe fn external(h: Handle, p: PathBuf) {
+    task(h, move || launch(p))
+}
 unsafe fn open(h: Handle, p: PathBuf, reveal: bool) {
     if reveal {
         if let Some(parent) = p.parent() {
@@ -117,7 +120,7 @@ unsafe fn open(h: Handle, p: PathBuf, reveal: bool) {
     } else if p.is_dir() {
         navigate(h, p.display().to_string())
     } else {
-        task(h, move || launch(p))
+        viewer::open(h, p)
     }
 }
 pub unsafe fn context(h: Handle) {
@@ -134,6 +137,7 @@ pub unsafe fn context(h: Handle) {
     } else {
         vec![
             ("Open", OpenHit),
+            ("Open in default app", External),
             ("Open containing folder", Reveal),
             ("Cut", Cut),
             ("Copy", Copy),
@@ -169,7 +173,7 @@ pub unsafe fn run(h: Handle, a: Action) -> io::Result<()> {
     if path == TRASH
         && matches!(
             a,
-            OpenHit | Reveal | Delete | Copy | Cut | Rename | Paste | New
+            OpenHit | External | Reveal | Delete | Copy | Cut | Rename | Paste | New
         )
     {
         return Err(io::Error::other("Right-click an item and choose Restore."));
@@ -286,6 +290,15 @@ pub unsafe fn run(h: Handle, a: Action) -> io::Result<()> {
                 .unwrap_or(PC.into()),
         ),
         Refresh => reload(h),
+        External => {
+            if let Some(p) = view::selected().into_iter().next() {
+                if p.is_file() {
+                    external(h, p)
+                } else {
+                    open(h, p, false)
+                }
+            }
+        }
         OpenHit | Reveal => {
             if let Some(p) = view::selected().into_iter().next() {
                 open(h, p, a == Reveal)

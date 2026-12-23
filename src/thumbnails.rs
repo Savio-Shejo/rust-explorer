@@ -7,7 +7,7 @@ use std::{
 };
 use windows_sys::Win32::UI::Controls::*;
 
-fn first_page(path: &Path, n: u32) -> Result<Vec<u8>> {
+fn render_pdf(path: &Path, index: u32, n: u32) -> Result<(Vec<u8>, u32)> {
     use windows::{
         Data::Pdf::{PdfDocument, PdfPageRenderOptions},
         Storage::{StorageFile, Streams::*},
@@ -15,7 +15,8 @@ fn first_page(path: &Path, n: u32) -> Result<Vec<u8>> {
     };
     let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
     let pdf = PdfDocument::LoadFromFileAsync(&file)?.join()?;
-    let page = pdf.GetPage(0)?;
+    let count = pdf.PageCount()?;
+    let page = pdf.GetPage(index)?;
     let size = page.Size()?;
     let scale = n as f32 / size.Width.max(size.Height);
     let options = PdfPageRenderOptions::new()?;
@@ -25,7 +26,7 @@ fn first_page(path: &Path, n: u32) -> Result<Vec<u8>> {
     page.RenderWithOptionsToStreamAsync(&stream, &options)?
         .join()?;
     page.Close()?;
-    let len = stream.Size()?.min(8 * 1024 * 1024) as u32;
+    let len = stream.Size()?.min(40 * 1024 * 1024) as u32;
     let buffer = Buffer::Create(len)?;
     let data = stream
         .GetInputStreamAt(0)?
@@ -33,7 +34,16 @@ fn first_page(path: &Path, n: u32) -> Result<Vec<u8>> {
         .join()?;
     let mut bytes = vec![0; data.Length()? as usize];
     DataReader::FromBuffer(&data)?.ReadBytes(&mut bytes)?;
-    Ok(bytes)
+    Ok((bytes, count))
+}
+
+pub fn pdf(path: &Path, index: u32, n: u32) -> Option<(image::RgbaImage, u32)> {
+    use windows::Win32::System::WinRT::*;
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED).ok()? }
+    let result = render_pdf(path, index, n);
+    unsafe { RoUninitialize() }
+    let (bytes, count) = result.ok()?;
+    Some((image::load_from_memory(&bytes).ok()?.into_rgba8(), count))
 }
 
 pub fn load(path: &Path, n: u32) -> Option<image::RgbaImage> {
@@ -43,15 +53,25 @@ pub fn load(path: &Path, n: u32) -> Option<image::RgbaImage> {
     }
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let img = if ext == "pdf" {
-        use windows::Win32::System::WinRT::*;
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED).ok()? }
-        let bytes = first_page(path, n);
-        unsafe { RoUninitialize() }
-        image::load_from_memory(&bytes.ok()?).ok()?
+        return pdf(path, 0, n).map(|p| p.0);
     } else {
         if !matches!(
             ext.as_str(),
-            "jpeg" | "jpg" | "png" | "webp" | "bmp" | "gif" | "ico"
+            "jpeg"
+                | "jpg"
+                | "png"
+                | "webp"
+                | "bmp"
+                | "gif"
+                | "ico"
+                | "tif"
+                | "tiff"
+                | "qoi"
+                | "ppm"
+                | "pgm"
+                | "pnm"
+                | "pbm"
+                | "tga"
         ) || meta.len() > 64 * 1024 * 1024
         {
             return Option::None;
@@ -71,7 +91,11 @@ pub fn load(path: &Path, n: u32) -> Option<image::RgbaImage> {
         }
         img
     };
-    Some(img.thumbnail(n, n).into_rgba8())
+    if img.width() <= n && img.height() <= n {
+        Some(img.into_rgba8())
+    } else {
+        Some(img.thumbnail(n, n).into_rgba8())
+    }
 }
 
 #[derive(Hash, Eq, PartialEq, Clone)]

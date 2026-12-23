@@ -9,10 +9,12 @@ use std::{
     ptr::{null, null_mut},
 };
 mod actions;
+mod document;
 mod drag;
 mod engine;
 mod navigation;
 mod view;
+mod viewer;
 use navigation::*;
 use std::path::{Path, PathBuf};
 use windows::core::Result;
@@ -63,12 +65,17 @@ enum Action {
     Pane,
     Reveal,
     OpenHit,
+    External,
+    Page(i32),
+    Zoom(i32),
+    Pan(i32, i32),
     Properties,
     Restore,
 }
 use Action::*;
 
 struct State {
+    viewer: Option<viewer::Viewer>,
     dark: bool,
     pane: bool,
     preview: features::Preview,
@@ -87,7 +94,7 @@ struct State {
     hits: Vec<(RECT, Action)>,
     dpi: i32,
 }
-thread_local! {static STATE:RefCell<State>=RefCell::new(State{dark:false,pane:false,preview:Default::default(),list:null_mut(),job:Option::None,cut:0,smoke:false,tabs:vec![],active:0,places:vec![],address:null_mut(),search:null_mut(),font:null_mut(),status:String::new(),hover:Action::None,hits:vec![],dpi:96});}
+thread_local! {static STATE:RefCell<State>=RefCell::new(State{viewer:Option::None,dark:false,pane:false,preview:Default::default(),list:null_mut(),job:Option::None,cut:0,smoke:false,tabs:vec![],active:0,places:vec![],address:null_mut(),search:null_mut(),font:null_mut(),status:String::new(),hover:Action::None,hits:vec![],dpi:96});}
 fn state<T>(op: impl FnOnce(&mut State) -> T) -> T {
     STATE.with_borrow_mut(op)
 }
@@ -361,6 +368,11 @@ unsafe fn paint(h: Handle) {
         {
             c.button(rect(w - 138 + 46 * i as i32, 0, 46, 36), *a, g, "");
         }
+        if let Some(v) = &mut s.viewer {
+            viewer::draw(&mut c, v, w, height);
+            s.hits = c.hits;
+            return;
+        }
         for (i, (a, g)) in [
             (Back, "\u{e72b}"),
             (Forward, "\u{e72a}"),
@@ -544,6 +556,9 @@ unsafe fn dispatch(h: Handle, a: Action) {
     if state(|s| s.tabs.is_empty()) {
         return;
     }
+    if viewer::control(h, a) {
+        return;
+    }
     if let Err(e) = actions::run(h, a) {
         error(h, &e.to_string())
     }
@@ -619,6 +634,22 @@ unsafe extern "system" fn proc(h: Handle, msg: u32, w: usize, l: isize) -> isize
             }
             return 1;
         }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if viewer::active() => {
+            let sign = ((w >> 16) as i16).signum() as i32;
+            dispatch(
+                h,
+                if w & 8 != 0 {
+                    Zoom(sign * 25)
+                } else if msg == WM_MOUSEHWHEEL {
+                    Pan(sign * 100, 0)
+                } else if w & 4 != 0 {
+                    Pan(-sign * 100, 0)
+                } else {
+                    Pan(0, -sign * 78)
+                },
+            );
+            return 0;
+        }
         WM_MOUSEMOVE => {
             hover(h, hit(x, y));
             let mut track = TRACKMOUSEEVENT {
@@ -667,6 +698,10 @@ unsafe extern "system" fn proc(h: Handle, msg: u32, w: usize, l: isize) -> isize
             return GetStockObject(DC_BRUSH) as isize;
         }
         msg if msg == WM_APP + 4 || msg == WM_TIMER => {
+            if viewer::active() {
+                viewer::tick(h);
+                return 0;
+            }
             thumbnails::poll();
             sync(h);
             return 0;
@@ -699,6 +734,13 @@ unsafe fn keyboard(h: Handle, m: &MSG) -> bool {
     let key = m.wParam as u16;
     let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
     let alt = GetKeyState(VK_MENU as i32) < 0;
+    if viewer::active() {
+        if alt && key == VK_LEFT {
+            dispatch(h, Back);
+            return true;
+        }
+        return viewer::key(h, key, ctrl);
+    }
     let (a, q) = edits();
     let edit = m.hwnd == a || m.hwnd == q;
     if view::editing() {
@@ -886,7 +928,18 @@ unsafe fn start(smoke: bool) -> Result<()> {
     theme::apply(h);
     layout(h);
     let root = std::env::current_dir().unwrap();
-    add(h, if smoke { root.to_str().unwrap() } else { &path });
+    let file = root.join(&path);
+    let initial = if smoke {
+        root.to_str().unwrap()
+    } else if file.is_file() {
+        file.parent()
+            .and_then(Path::to_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(HOME)
+    } else {
+        &path
+    };
+    add(h, initial);
     if std::env::args().any(|a| a == "--preview") || smoke {
         dispatch(h, Pane)
     }
@@ -894,6 +947,9 @@ unsafe fn start(smoke: bool) -> Result<()> {
         view::large(true)
     } else if std::env::args().any(|s| s == "--large") {
         view::large(false)
+    }
+    if !smoke && file.is_file() {
+        viewer::open(h, file);
     }
     if !smoke {
         ShowWindow(h, SW_SHOW);
@@ -931,7 +987,7 @@ unsafe fn start(smoke: bool) -> Result<()> {
             if started.elapsed().as_secs() > 15 {
                 std::process::exit(10 + phase)
             }
-            if tab(|t| t.worker.is_none()) {
+            if phase == 7 || tab(|t| t.worker.is_none()) {
                 match phase {
                     0 => {
                         assert!(tab(|t| t.rows.iter().any(|r| r.name == "src")));
@@ -1015,6 +1071,13 @@ unsafe fn start(smoke: bool) -> Result<()> {
                             SendMessageW(list, LVM_GETVIEW, 0, 0),
                             LV_VIEW_DETAILS as isize
                         );
+                        viewer::open(h, root.join("assets/folder.png"));
+                        assert!(viewer::active());
+                        phase = 7;
+                    }
+                    7 if viewer::ready() => {
+                        viewer::key(h, VK_ESCAPE, false);
+                        assert!(!viewer::active());
                         DestroyWindow(h);
                         continue;
                     }
