@@ -948,10 +948,10 @@ unsafe fn start(smoke: bool) -> Result<()> {
     } else if std::env::args().any(|s| s == "--large") {
         view::large(false)
     }
-    if !smoke && file.is_file() {
-        viewer::open(h, file);
-    }
     if !smoke {
+        if file.is_file() {
+            actions::open_file(h, file);
+        }
         ShowWindow(h, SW_SHOW);
     }
     SetTimer(h, 1, 100, Option::None);

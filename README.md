@@ -17,7 +17,8 @@ Pass a folder path as the first argument to open it directly. Optional flags inc
 
 ## Using the app
 
-- Double-click a file or pass its path at launch to view it inside the current tab. Escape returns to the folder. Choose **Open in app** to use the Windows default application.
+- Double-click a video such as MP4, MOV, MKV or WebM to choose a player in the Windows app picker. Right-click and choose **Open in default app** to skip the picker.
+- Double-click other files or pass a file path at launch to use the same opening behavior. Escape returns from the built-in viewer to the folder. Choose **Open in app** to use the Windows default application.
 - Page Up and Page Down switch PDF pages, sheets, slides or data blocks. Use + and - to zoom, 0 to reset and the arrow keys to pan.
 - The read-only viewer displays common images, PDF pages via Windows, and cell values for XLSX, XLS, XLSB, XLSM, ODS, CSV and TSV. Spreadsheet formatting and charts are omitted. DOCX, PPTX and OpenDocument presentations and documents show extracted text. ZIP files show entry names.
 - Other files open as text or hex in 64 KiB blocks. Size and decoding limits apply, including 64 MiB for workbooks and images and 16 MiB for delimited text. The viewer does not run programs or macros.

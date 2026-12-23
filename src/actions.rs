@@ -91,13 +91,52 @@ pub unsafe fn task(h: Handle, job: impl FnOnce() -> io::Result<()> + Send + 'sta
         let _ = tx.send(job());
     });
 }
-fn launch(path: PathBuf) -> io::Result<()> {
+fn is_video(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp4"
+            | "m4v"
+            | "mkv"
+            | "mov"
+            | "avi"
+            | "webm"
+            | "wmv"
+            | "flv"
+            | "mpg"
+            | "mpeg"
+            | "mpe"
+            | "m2v"
+            | "mpv"
+            | "3gp"
+            | "3g2"
+            | "ogv"
+            | "mts"
+            | "m2ts"
+            | "vob"
+            | "asf"
+            | "divx"
+            | "f4v"
+            | "mxf"
+            | "hevc"
+    )
+}
+
+fn launch(path: PathBuf, choose: bool) -> io::Result<()> {
     use windows::{Storage::StorageFile, System::Launcher, Win32::System::WinRT::*, core::HSTRING};
     unsafe {
         RoInitialize(RO_INIT_MULTITHREADED).map_err(io::Error::other)?;
     }
     let result = (|| -> windows::core::Result<bool> {
+        let path = std::path::absolute(path)?;
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+        if choose {
+            let options = windows::System::LauncherOptions::new()?;
+            options.SetDisplayApplicationPicker(true)?;
+            return Launcher::LaunchFileWithOptionsAsync(&file, &options)?.join();
+        }
         Launcher::LaunchFileAsync(&file)?.join()
     })();
     unsafe {
@@ -105,12 +144,20 @@ fn launch(path: PathBuf) -> io::Result<()> {
     }
     match result {
         Ok(true) => Ok(()),
+        Ok(false) if choose => Ok(()), // The user dismissed the picker.
         Ok(false) => Err(io::Error::other("Windows could not open this file.")),
         Err(e) => Err(io::Error::other(e.to_string())),
     }
 }
 pub unsafe fn external(h: Handle, p: PathBuf) {
-    task(h, move || launch(p))
+    task(h, move || launch(p, false))
+}
+pub unsafe fn open_file(h: Handle, p: PathBuf) {
+    if is_video(&p) {
+        task(h, move || launch(p, true))
+    } else {
+        viewer::open(h, p)
+    }
 }
 unsafe fn open(h: Handle, p: PathBuf, reveal: bool) {
     if reveal {
@@ -120,7 +167,7 @@ unsafe fn open(h: Handle, p: PathBuf, reveal: bool) {
     } else if p.is_dir() {
         navigate(h, p.display().to_string())
     } else {
-        viewer::open(h, p)
+        open_file(h, p)
     }
 }
 pub unsafe fn context(h: Handle) {
@@ -459,6 +506,28 @@ pub unsafe fn run(h: Handle, a: Action) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_picker_only_for_video_extensions() {
+        for name in [
+            "Rust-Explorer-Voice.mp4",
+            "My clip.Mp4",
+            "movie.MKV",
+            "clip.mov",
+            "demo.webm",
+        ] {
+            assert!(is_video(Path::new(name)));
+        }
+        for name in [
+            "clip.mp4.txt",
+            "x.pdf",
+            "photo.png",
+            "budget.xlsx",
+            "app.ts",
+            "README",
+        ] {
+            assert!(!is_video(Path::new(name)));
+        }
+    }
     #[test]
     fn file_drop_roundtrip() {
         let files = [
